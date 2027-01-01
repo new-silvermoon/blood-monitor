@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Blood Monitor — local performance reports for Blood programs."""
+import argparse
+import datetime
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+VERSION = "0.1.0"
+FORMAT = "blood-monitor/v1"
+COLOR = sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.getenv("TERM") != "dumb"
+
+
+def ink(s, c="1;36"):
+    return f"\033[{c}m{s}\033[0m" if COLOR else str(s)
+
+
+def clean(s):
+    return "".join(c if c.isprintable() else " " for c in str(s))
+
+
+def duration(ns):
+    for unit, scale in (("s", 1e9), ("ms", 1e6), ("µs", 1e3), ("ns", 1)):
+        if ns >= scale or scale == 1:
+            return f"{ns / scale:,.3f} {unit}"
+
+
+def size(n):
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or unit == "TiB":
+            return f"{n:,.2f} {unit}" if n % 1 else f"{int(n):,} {unit}"
+        n /= 1024
+
+
+def positive(v):
+    n = int(v)
+    if n < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return n
+
+
+def percent(v):
+    n = float(v)
+    if not math.isfinite(n) or n < 0:
+        raise argparse.ArgumentTypeError("expected a nonnegative number")
+    return n
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(64, f"{self.prog}: {message}\n")
+
+
+def arguments(argv):
+    p = Parser(prog="blood-monitor", description=__doc__,
+                                epilog="Profile and bench execute your project. Run only trusted code.")
+    p.add_argument("--version", action="version", version="Blood Monitor " + VERSION)
+    sub = p.add_subparsers(dest="mode", required=True)
+    for cmd, helptext in (("profile", "measure a Blood entry point"),
+                          ("bench", "rank benchmarks by median time"),
+                          ("report", "open a saved snapshot without running Blood"),
+                          ("watch", "track CPU and resident memory for a running PID")):
+        t = sub.add_parser(cmd, help=helptext)
+        t.add_argument("--json", action="store_true", help="machine-readable output")
+        if cmd == "watch":
+            t.add_argument("pid", type=positive)
+            t.add_argument("--interval", type=positive, default=1, help="seconds between samples")
+            t.add_argument("--count", type=positive, help="stop after N readings")
+            continue
+        if cmd == "report":
+            t.add_argument("snapshot", type=Path)
+        else:
+            t.add_argument("--save", type=Path, help="write a new snapshot, never overwrite")
+        if cmd == "bench":
+            t.add_argument("-k", metavar="TEXT", help="benchmark name filter")
+            t.add_argument("--samples", default=15, type=positive)
+        if cmd == "profile":
+            t.add_argument("entry", nargs="?", help="e.g. app.main (defaults to package.blood entry)")
+            t.add_argument("--runs", default=7, type=positive)
+        t.add_argument("--compare", type=Path, help="baseline snapshot")
+        t.add_argument("--fail-over", type=percent, metavar="PERCENT",
+                       help="exit 2 when a median time increases beyond this percentage")
+    extra = []
+    if argv[:1] == ["profile"] and "--" in argv:
+        i = argv.index("--")
+        extra, argv = argv[i+1:], argv[:i]
+    a = p.parse_args(argv)
+    if getattr(a, "fail_over", None) is not None and not a.compare:
+        p.error("--fail-over requires --compare")
+    a.extra = extra
+    return a
+
+
+def blood():
+    if os.getenv("BLOOD_BIN"):
+        return os.environ["BLOOD_BIN"]
+    path = shutil.which("blood") or Path.home() / ".blood/bin/blood"
+    if not Path(path).is_file():
+        raise ValueError("Blood was not found. Set BLOOD_BIN to the blood executable or use report for offline snapshots.")
+    return str(path)
+
+
+def command(args):
+    proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          encoding="utf-8", errors="replace")
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        raise ValueError("Blood returned no usable JSON. " + (proc.stderr or proc.stdout)[:500])
+    if proc.returncode or data.get("ok") is not True:
+        reason = data.get("failure") or data.get("message") or data.get("error") or proc.stderr
+        raise ValueError("Blood failed. " + str(reason or proc.returncode)[:600])
+    return data
+
+
+def entry_name(value):
+    if not value:
+        manifest = Path("package.blood")
+        if manifest.is_file():
+            found = re.search(r'\bentry\s*:\s*"([^"]+)"', manifest.read_text(encoding="utf8"))
+            value = found.group(1) if found else None
+    if not value or value.startswith("-"):
+        raise ValueError("Supply a Blood entry, e.g. blood-monitor profile app.main")
+    return value
+
+
+def collect(a):
+    exe = blood()
+    info = subprocess.run([exe, "--version"], text=True, capture_output=True, check=True)
+    version = info.stdout.strip().splitlines()[0]
+    meta = dict(platform=platform.system(), arch=platform.machine(), blood=version)
+    result = dict(schema=FORMAT, kind=a.mode, environment=meta,
+                  recorded=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))
+    if a.mode == "profile":
+        entry = entry_name(a.entry)
+        cmd = [exe, "profile", entry, "--runs", str(a.runs), "--json"]
+        if a.extra:
+            cmd += ["--"] + a.extra
+        d = command(cmd)
+        if d.get("schema") != "blood.profile.v1":
+            raise ValueError("Unsupported Blood profile schema")
+        s, t = d["summary"], d["target"]
+        meta.update(cpu=t.get("cpu"), target=t.get("triple"), build=t.get("build_mode"))
+        # Keep only a digest of workload arguments and the output checksum.
+        fingerprint = hashlib.sha256(json.dumps([a.extra, t.get("checksum")]).encode()).hexdigest()
+        keys = ("wall_ns", "wall_samples", "rss_bytes", "binary_bytes", "heap_allocs",
+                "heap_bytes", "buffer_copies", "insns", "cycles", "ipc", "mad_pct",
+                "load_elevated", "runs", "regime")
+        result.update(entry=entry, workload=fingerprint, metrics={k: s.get(k) for k in keys})
+    else:
+        cmd = [exe, "bench", "--samples", str(a.samples), "--json"]
+        if a.k:
+            cmd += ["-k", a.k]
+        d = command(cmd)
+        result["benchmarks"] = {b["name"]: b["stats"] for b in d["benchmarks"]}
+    return validate(result)
+
+
+def timings(d):
+    if d["kind"] == "profile":
+        return {d["entry"]: d["metrics"]["wall_ns"]}
+    return {k: row["median_ns_per_iter"] for k, row in d["benchmarks"].items()}
+
+
+def validate(d):
+    if d["schema"] != FORMAT or d["kind"] not in ("profile", "bench"):
+        raise ValueError("Expected a Blood Monitor v1 snapshot")
+    times = timings(d)
+    if not times or any(not math.isfinite(t) or t < 0 for t in times.values()):
+        raise ValueError("Missing or invalid timing data")
+    return d
+
+
+def read(path):
+    return validate(json.loads(path.read_text(encoding="utf8")))
+
+
+def compare(now, old):
+    for key in ("kind", "entry", "environment", "workload"):
+        if now.get(key) != old.get(key):
+            raise ValueError(f"Incompatible {key}. Match the compiler, target, arguments and program output.")
+    current, base = timings(now), timings(old)
+    if current.keys() != base.keys():
+        raise ValueError("Benchmark names differ. Run the same selection for both snapshots.")
+    if any(t <= 0 for t in base.values()):
+        raise ValueError("A baseline time is zero. Cannot calculate a percentage.")
+    return {k: (v - base[k]) * 100 / base[k] for k, v in current.items()}
+
+
+def delta(n):
+    return ink(f"{n:+.1f}%", "31" if n > 0 else "32" if n < 0 else "2")
+
+
+def graph(values):
+    lo, hi = min(values), max(values)
+    return "".join("▁▂▃▄▅▆▇█"[round(7*(v-lo)/(hi-lo)) if hi > lo else 3] for v in values[-48:])
+
+
+def render(d, old, changes):
+    print(ink("BLOOD MONITOR", "1;31"), " / ", d["kind"].upper(), " / ", clean(d["recorded"]))
+    if old:
+        print("Baseline", clean(old["recorded"]))
+    if d["kind"] == "profile":
+        s = d["metrics"]
+        print(ink(clean(d["entry"])), " · ", s["runs"], "runs")
+        print(f"\n  {'Metric':<18}{'Current':>16}" + (f"{'Baseline':>16}{'Change':>11}" if old else ""))
+        for key, label, fmt in [
+                ("wall_ns", "Wall time", duration), ("rss_bytes", "Resident memory", size),
+                ("heap_allocs", "Heap allocations", lambda n: f"{n:,}"),
+                ("heap_bytes", "Heap allocated", size), ("buffer_copies", "Buffer copies", str),
+                ("binary_bytes", "Binary size", size), ("insns", "Instructions", lambda n: f"{n:,}"),
+                ("cycles", "CPU cycles", lambda n: f"{n:,}"), ("ipc", "Instr. per cycle", lambda n: f"{n:.2f}")]:
+            n = s.get(key)
+            if n is None:
+                continue
+            row = f"  {label:<18}{fmt(n):>16}"
+            if old:
+                b = old["metrics"].get(key)
+                diff = f"{(n-b)*100/b:+.1f}%" if b else ("—" if b is None else "new" if n else "=")
+                row += f"{fmt(b) if b is not None else '—':>16}{diff:>11}"
+            print(row)
+        vals = s.get("wall_samples")
+        if vals:
+            print("\n  " + ink(graph(vals)) + f"   {duration(min(vals))} – {duration(max(vals))}")
+        if s.get("mad_pct") is not None:
+            print(f"  Median absolute deviation   {s['mad_pct']:.2f}%")
+        if s.get("load_elevated") or (old and old["metrics"].get("load_elevated")):
+            print(ink("  Elevated system load detected. Repeat timing checks on an idle machine.", "33"))
+    else:
+        rows = d["benchmarks"]
+        width = min(42, max(12, max(len(k) for k in rows)))
+        print(f"\n  {'Benchmark':<{width}}{'Median/iter':>15}{'P95/iter':>15}{'Alloc/iter':>13}" +
+              ("     Change" if old else ""))
+        for k in sorted(rows, key=timings(d).get, reverse=True):
+            r = rows[k]
+            print(f"  {clean(k):<{width}}{duration(r['median_ns_per_iter']):>15}"
+                  f"{duration(r['p95_ns_per_iter']):>15}{r['allocs_per_iter']:>13.3g}" +
+                  ("     " + delta(changes[k]) if old else ""))
+
+
+def watch(a):
+    if os.name != "posix":
+        raise ValueError("watch requires macOS or Linux ps")
+    samples = 0
+    peak = 0
+    if not a.json:
+        print(ink("BLOOD MONITOR", "1;31"), " /  PID", a.pid)
+        print("  Time            CPU          RSS     Max seen     Elapsed")
+    while True:
+        p = subprocess.run(["/bin/ps", "-p", str(a.pid), "-o", "pcpu=,rss=,etime="],
+                           env=dict(os.environ, LC_ALL="C"), capture_output=True, text=True)
+        if p.returncode or not p.stdout.strip():
+            if samples and not p.stderr.strip():
+                return 0
+            raise ValueError(p.stderr.strip() or "PID not found or inaccessible")
+        cpu, rss, elapsed = p.stdout.split()
+        n = int(rss) * 1024
+        peak = max(peak, n)
+        stamp = datetime.datetime.now().astimezone()
+        if a.json:
+            print(json.dumps(dict(pid=a.pid, time=stamp.isoformat(), cpu_pct=float(cpu),
+                                  rss_bytes=n, max_seen_bytes=peak, elapsed=elapsed)), flush=True)
+        else:
+            print(f"  {stamp:%H:%M:%S}  {cpu:>8}% {size(n):>12} {size(peak):>12} {elapsed:>11}", flush=True)
+        samples += 1
+        if samples == a.count:
+            return 0
+        time.sleep(a.interval)
+
+
+def main(argv):
+    a = arguments(argv)
+    if a.mode == "watch":
+        return watch(a)
+    old = read(a.compare) if a.compare else None
+    path = getattr(a, "save", None)
+    if path and path.exists():
+        raise ValueError(f"{path} exists. Choose a new snapshot name.")
+    d = read(a.snapshot) if a.mode == "report" else collect(a)
+    changes = compare(d, old) if old else {}
+    failed = [k for k, v in changes.items() if a.fail_over is not None and v > a.fail_over]
+    if path:
+        with path.open("x", encoding="utf8") as f:
+            json.dump(d, f, indent=2, allow_nan=False)
+            f.write("\n")
+    if a.json:
+        print(json.dumps(dict(snapshot=d, change_pct=changes, fail_over=a.fail_over,
+                              exceeded=failed), allow_nan=False))
+    else:
+        render(d, old, changes)
+        if path:
+            print("\nSaved", clean(path))
+        if a.fail_over is not None:
+            print(ink("\nFAIL" if failed else "\nPASS", "1;31" if failed else "1;32"),
+                  f" ·  {a.fail_over:g}% slowdown limit", clean(", ".join(failed)))
+    return 2 if failed else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (ValueError, OSError, KeyError, TypeError, IndexError, AttributeError,
+            OverflowError, subprocess.CalledProcessError) as exc:
+        print("blood-monitor:", clean(exc), file=sys.stderr)
+        sys.exit(1)

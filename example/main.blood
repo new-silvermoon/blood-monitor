@@ -1,0 +1,37 @@
+namespace pulse
+
+pub fn greet() -> str {
+    "hello from pulse\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let v = std.Vec.with_capacity<u64>(4096)
+    for i in 0..4096u64 {
+        v.push(i)
+    }
+    let x = 1u64
+    for i in 0..60000000u64 {
+        x = x.wrapping_mul(31u64).wrapping_add(v[i % 4096u64])
+    }
+    std.sys.Stdio.write_out("${x}\n")?
+}
+
+test "greets" {
+    assert greet() == "hello from pulse\n"
+}
+
+pub fn bench_mix(mut b: std.perf.Bencher) -> u64 {
+    let acc = 1u64
+    while b.step() {
+        acc = acc.wrapping_mul(31u64).wrapping_add(17u64)
+    }
+    acc
+}
+
+pub fn bench_sum(mut b: std.perf.Bencher) -> u64 {
+    let acc = 0u64
+    while b.step() {
+        acc = acc.wrapping_add(1u64)
+    }
+    acc
+}

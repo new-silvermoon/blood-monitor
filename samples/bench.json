@@ -1,0 +1,40 @@
+{
+  "schema": "blood-monitor/v1",
+  "kind": "bench",
+  "environment": {
+    "platform": "Darwin",
+    "arch": "arm64",
+    "blood": "blood 0.0.29 (#c8e66b85, store vintage #0a10e4f8)"
+  },
+  "recorded": "2027-01-01T00:42:47+00:00",
+  "benchmarks": {
+    "pulse.bench_mix": {
+      "samples": 15,
+      "iters_per_sample": 2097152,
+      "total_iters": 31457280,
+      "total_ns": 46712791,
+      "min_ns_per_iter": 1.2613139152526855,
+      "median_ns_per_iter": 1.4483532905578613,
+      "mean_ns_per_iter": 1.484959634145101,
+      "p95_ns_per_iter": 1.8924870491027832,
+      "max_ns_per_iter": 1.8924870491027832,
+      "allocs_per_iter": 0.0,
+      "heap_bytes_per_iter": 0.0,
+      "buffer_copies_per_iter": 0.0
+    },
+    "pulse.bench_sum": {
+      "samples": 15,
+      "iters_per_sample": 16777216,
+      "total_iters": 251658240,
+      "total_ns": 74144373,
+      "min_ns_per_iter": 0.28551119565963745,
+      "median_ns_per_iter": 0.2928723692893982,
+      "mean_ns_per_iter": 0.29462326765060426,
+      "p95_ns_per_iter": 0.3139178156852722,
+      "max_ns_per_iter": 0.3139178156852722,
+      "allocs_per_iter": 0.0,
+      "heap_bytes_per_iter": 0.0,
+      "buffer_copies_per_iter": 0.0
+    }
+  }
+}

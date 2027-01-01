@@ -1,0 +1,16 @@
+# Python and local settings
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+.DS_Store
+
+# Blood compiler and local measurements
+.blood/
+*.o
+*.obj
+*.exe
+/example/pulse
+/example/*.json
+/*.json

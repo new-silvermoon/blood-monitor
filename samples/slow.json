@@ -1,0 +1,39 @@
+{
+  "schema": "blood-monitor/v1",
+  "kind": "profile",
+  "environment": {
+    "platform": "Darwin",
+    "arch": "arm64",
+    "blood": "blood 0.0.29 (#c8e66b85, store vintage #0a10e4f8)",
+    "cpu": "apple-arm64",
+    "target": "aarch64-apple-darwin",
+    "build": "hybrid"
+  },
+  "recorded": "2027-01-01T00:43:07+00:00",
+  "entry": "pulse.main",
+  "workload": "33caca8fe9177e64b32ff79d360c12428f397d1b90ba4319ec1a63e9d466f90f",
+  "metrics": {
+    "wall_ns": 110283375,
+    "wall_samples": [
+      110283375,
+      109704000,
+      109605334,
+      191137167,
+      110806459,
+      110236709,
+      111652333
+    ],
+    "rss_bytes": 1835008,
+    "binary_bytes": 227488,
+    "heap_allocs": 1,
+    "heap_bytes": 32776,
+    "buffer_copies": 0,
+    "insns": 793691879,
+    "cycles": 382689490,
+    "ipc": 2.0739839994037985,
+    "mad_pct": 0.5253511692038805,
+    "load_elevated": true,
+    "runs": 7,
+    "regime": "COMPUTE_BOUND"
+  }
+}
