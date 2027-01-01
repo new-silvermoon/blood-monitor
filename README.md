@@ -110,3 +110,7 @@ python3 test_monitor.py
 ```
 
 Tested on Apple silicon macOS with Blood 0.0.29. Blood is pre-alpha and its JSON format may change. If you encounter an issue, [open a report](https://github.com/new-silvermoon/blood-monitor/issues) with your OS, Python and Blood versions, a minimal command and sanitized output.
+
+## License
+
+Blood Monitor is licensed under the [MIT License](LICENSE).
